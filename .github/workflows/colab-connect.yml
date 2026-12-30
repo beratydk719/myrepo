@@ -1,4 +1,4 @@
-name: ace acesmith
+name: ace acesmit
 
 on:
   workflow_dispatch:
