@@ -371,10 +371,18 @@ jobs:
         env:
           MINUTES: ${{ inputs.session_minutes }}
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) {
             throw 'Add TAILSCALE_AUTH_KEY to repository secrets.'
           }
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD) -or $env:RDP_PASSWORD -match '[\r\n]') {
+            throw 'Add RDP_PASSWORD to repository secrets. Use at least 12 characters and no line breaks. The password is never printed in logs.'
+          }
+          if ($env:RDP_PASSWORD.Length -lt 12) {
+            throw 'RDP_PASSWORD must have at least 12 characters.'
+          }
+          Write-Host "::add-mask::$env:RDP_PASSWORD"
           Get-ChildItem scripts,desktop -Filter *.ps1 -Recurse | ForEach-Object {
             $tokens = $null; $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors) | Out-Null
@@ -451,9 +459,9 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
                            -Name "fDenyTSConnections" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                           -Name "UserAuthentication" -Value 0 -Force
+                           -Name "UserAuthentication" -Value 1 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                           -Name "SecurityLayer" -Value 0 -Force
+                           -Name "SecurityLayer" -Value 2 -Force
 
           $tsPolicyPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services"
           New-Item -Path $tsPolicyPath -Force | Out-Null
@@ -467,9 +475,10 @@ jobs:
 
           gpupdate /force
 
+          netsh advfirewall firewall set rule group="remote desktop" new enable=No
           netsh advfirewall firewall delete rule name="RDP-Tailscale" 2>$null
           netsh advfirewall firewall add rule name="RDP-Tailscale" `
-            dir=in action=allow protocol=TCP localport=3389
+            dir=in action=allow protocol=TCP localport=3389 remoteip=100.64.0.0/10
 
           Restart-Service -Name TermService -Force
 
@@ -480,18 +489,11 @@ jobs:
         run: |
           $username = if ([string]::IsNullOrWhiteSpace($env:CUSTOM_USER)) { "RDP" } else { $env:CUSTOM_USER.Trim() }
 
-          $upper   = [char[]](65..90)
-          $lower   = [char[]](97..122)
-          $number  = [char[]](48..57)
-          $special = [char[]](33..47) + [char[]](58..64) + [char[]](91..96) + [char[]](123..126)
-
-          $rawPassword  = @()
-          $rawPassword += $upper   | Get-Random -Count 4
-          $rawPassword += $lower   | Get-Random -Count 4
-          $rawPassword += $number  | Get-Random -Count 4
-          $rawPassword += $special | Get-Random -Count 4
-          $password    = -join ($rawPassword | Sort-Object { Get-Random })
-          if ($env:FIXED_PASSWORD) { $password = $env:FIXED_PASSWORD }
+          if ([string]::IsNullOrWhiteSpace($env:FIXED_PASSWORD) -or $env:FIXED_PASSWORD -match '[\r\n]') {
+            throw 'Add RDP_PASSWORD to repository secrets. Use at least 12 characters and no line breaks. The password is never printed in logs.'
+          }
+          $password = $env:FIXED_PASSWORD
+          Write-Host "::add-mask::$password"
           $securePass  = ConvertTo-SecureString $password -AsPlainText -Force
 
           if (Get-LocalUser -Name $username -ErrorAction SilentlyContinue) {
@@ -503,7 +505,8 @@ jobs:
           Add-LocalGroupMember -Group "Administrators"       -Member $username -ErrorAction SilentlyContinue
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username -ErrorAction SilentlyContinue
 
-          "RDP_CREDS=User: $username | Password: $password" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $password = $null
+          $securePass = $null
 
       # ---------------------------------------------------------------
       # 6. Tailscale
@@ -661,9 +664,12 @@ jobs:
           GPU_API_HOST: colab-ace
           GPU_API_PORT: '8000'
         run: |
+          $username     = if ([string]::IsNullOrWhiteSpace($env:CUSTOM_USER)) { "RDP" } else { $env:CUSTOM_USER.Trim() }
+
           Write-Host "`n=== RDP ACCESS ==="
           Write-Host "Address: $env:TAILSCALE_IP"
-          Write-Host "$env:RDP_CREDS"
+          Write-Host "User: $username"
+          Write-Host "Password: the value of the RDP_PASSWORD repository secret (never printed)."
           Write-Host "==================`n"
 
           # NEW — GPU API info (only if the previous step resolved it)
@@ -681,7 +687,6 @@ jobs:
             Write-Host "================`n"
           }
 
-          $username     = if ([string]::IsNullOrWhiteSpace($env:CUSTOM_USER)) { "RDP" } else { $env:CUSTOM_USER.Trim() }
           $rdpProfile   = "C:\Users\$username"
           $startupPath  = "$rdpProfile\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
           $downloadUrl  = ""
